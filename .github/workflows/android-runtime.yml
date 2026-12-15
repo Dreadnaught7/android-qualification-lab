@@ -26,13 +26,18 @@ jobs:
           sdkmanager --install "emulator" "platform-tools" "$image" </dev/null
           emulator -accel-check
           printf 'no\n' | avdmanager create avd --force --name synthetic_api35 --package "$image"
-          emulator -avd synthetic_api35 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -list-avds | grep -Fx synthetic_api35
+          echo AVD_CREATED
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          emulator -avd synthetic_api35 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -memory 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           emu_pid=$!
           cleanup() { adb emu kill >/dev/null 2>&1 || true; kill "$emu_pid" 2>/dev/null || true; }
-          trap cleanup EXIT
-          timeout 180 adb wait-for-device
-          for attempt in $(seq 1 60); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
+          finish() { rc=$?; if [ "$rc" -ne 0 ]; then echo EMULATOR_FAILURE_DIAGNOSTICS; adb devices -l || true; tail -n 100 "$RUNNER_TEMP/emulator.log" || true; fi; cleanup; exit "$rc"; }
+          trap finish EXIT
+          for attempt in $(seq 1 120); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then echo EMULATOR_EXITED_EARLY; exit 1; fi
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
             sleep 3
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
