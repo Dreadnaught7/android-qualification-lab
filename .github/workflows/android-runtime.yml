@@ -1,0 +1,46 @@
+name: Android runtime qualification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-runtime.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: android-runtime
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify generic Android runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          echo KVM_PRESENT
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK missing}}"
+          export PATH="$sdk/emulator:$sdk/platform-tools:$sdk/cmdline-tools/latest/bin:$PATH"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" </dev/null
+          emulator -accel-check
+          printf 'no\n' | avdmanager create avd --force --name synthetic_api35 --package "$image"
+          emulator -avd synthetic_api35 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emu_pid=$!
+          cleanup() { adb emu kill >/dev/null 2>&1 || true; kill "$emu_pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          timeout 180 adb wait-for-device
+          for attempt in $(seq 1 60); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          ime_list="$(adb shell ime list -s)"
+          test -n "$ime_list"
+          printf '%s\n' "$ime_list"
+          adb shell input keyevent KEYCODE_HOME
+          adb shell input text synthetic_test
+          echo ANDROID_API35_BOOT_AND_IME_SERVICE_VERIFIED
+          echo 'Generic Android API 35 emulator boot, input service discovery and synthetic input command verified. No private payload used.' >> "$GITHUB_STEP_SUMMARY"
